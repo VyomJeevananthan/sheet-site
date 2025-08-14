@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Live Google Sheet → Website</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; margin: 24px; }
+    h1 { font-size: 1.5rem; margin-bottom: 0.5rem; }
+    .controls { display: flex; gap: 12px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
+    button { padding: 8px 12px; border: 1px solid #ccc; border-radius: 12px; cursor: pointer; background: #fff; }
+    #status { font-size: 0.9rem; opacity: 0.8; }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+    thead th { position: sticky; top: 0; background: #f4f4f4; }
+    th, td { border: 1px solid #e3e3e3; padding: 8px; text-align: left; vertical-align: top; }
+    tr:nth-child(even) td { background: #fafafa; }
+    .error { color: #b00020; margin-top: 8px; }
+    .hide { display: none; }
+    .note { font-size: 0.9rem; opacity: 0.8; margin-top: 12px; }
+    .container { max-width: 1100px; margin: 0 auto; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Live Google Sheet → Website</h1>
+
+    <div class="controls">
+      <button id="refresh">Refresh data</button>
+      <span id="status">Loading…</span>
+    </div>
+
+    <table id="data-table" aria-live="polite"></table>
+    <div id="error" class="error hide"></div>
+
+    <p class="note">
+      This page reads your public Google Sheet in real time using the Google Visualization API.
+      Update your sheet → refresh this page to see changes instantly.
+    </p>
+  </div>
+
+  <script>
+    // === 1) Configure these two values ===
+    const SHEET_ID = "YOUR_SHEET_ID_HERE";          // e.g. 1AbcDeFgHiJkLMNOPqrs_tUvWxYz-1234567890
+    const SHEET_NAME = "YOUR_SHEET_NAME_HERE";      // e.g. Data (must exactly match your tab name)
+
+    // Optional: an SQL-like query: select columns, filter, sort, etc.
+    // Examples:
+    //  - "select *"                          (everything)
+    //  - "select A,B,C where D='Yes'"        (filter)
+    //  - "select A,B order by B desc"        (sort)
+    const QUERY = "select *";
+
+    // Build the Google Visualization (GViz) endpoint:
+    function buildGvizUrl() {
+      const base = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq`;
+      const params = new URLSearchParams({
+        tqx: "out:json",
+        sheet: SHEET_NAME,
+        tq: QUERY
+      });
+      // cache-buster to avoid stale results
+      params.set("cache", Date.now().toString());
+      return `${base}?${params.toString()}`;
+    }
+
+    async function fetchSheet() {
+      const url = buildGvizUrl();
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const text = await res.text();
+
+      // GViz wraps JSON in a function call; extract the JSON object safely:
+      const start = text.indexOf("{");
+      const end = text.lastIndexOf("}");
+      if (start === -1 || end === -1) {
+        throw new Error("Unexpected response format from Google.");
+      }
+      const json = JSON.parse(text.substring(start, end + 1));
+      if (!json.table) throw new Error("No table data found.");
+      return json.table; // { cols: [...], rows: [...] }
+    }
+
+    function renderTable(table) {
+      const el = document.getElementById("data-table");
+      el.innerHTML = ""; // clear existing
+
+      // Headers
+      const headers = (table.cols || []).map(c => c.label || c.id || "");
+      const thead = document.createElement("thead");
+      const headRow = document.createElement("tr");
+      headers.forEach(h => {
+        const th = document.createElement("th");
+        th.textContent = h;
+        headRow.appendChild(th);
+      });
+      thead.appendChild(headRow);
+      el.appendChild(thead);
+
+      // Body
+      const tbody = document.createElement("tbody");
+      (table.rows || []).forEach(r => {
+        const tr = document.createElement("tr");
+        headers.forEach((_, i) => {
+          const td = document.createElement("td");
+          const cell = r.c ? r.c[i] : null;
+          // prefer formatted value (f), fallback to raw (v)
+          td.textContent = (cell && (cell.f ?? cell.v)) ?? "";
+          tr.appendChild(td);
+        });
+        tbody.appendChild(tr);
+      });
+      el.appendChild(tbody);
+    }
+
+    function setStatus(msg, isError = false) {
+      const s = document.getElementById("status");
+      const e = document.getElementById("error");
+      s.textContent = msg || "";
+      if (isError) {
+        e.textContent = msg;
+        e.classList.remove("hide");
+      } else {
+        e.classList.add("hide");
+      }
+    }
+
+    async function load() {
+      try {
+        setStatus("Loading…");
+        const table = await fetchSheet();
+        renderTable(table);
+        const when = new Date().toLocaleString();
+        setStatus(`Last updated: ${when}`);
+      } catch (err) {
+        console.error(err);
+        setStatus(`Error: ${err.message}`, true);
+      }
+    }
+
+    document.getElementById("refresh").addEventListener("click", load);
+    load();
+  </script>
+</body>
+</html>
